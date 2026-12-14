@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>E-Ticaret Kargo Gecikme Tahmini | PostgreSQL + ML</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script src="/static/app.js" defer></script>
+</head>
+
+<body>
+    <header class="topbar">
+        <div class="container topbar-inner">
+            <div class="brand">
+                <div class="brand-badge">ML</div>
+                <div>
+                    <h1>E-Ticaret Kargo Gecikme Tahmini</h1>
+                    <p class="subtitle">PostgreSQL (3NF) &bull; Flask REST API &bull; scikit-learn İki Yönlü Entegrasyon
+                    </p>
+                </div>
+            </div>
+
+            <div class="topbar-actions">
+                <span id="healthBadge" class="status-pill status-loading" aria-live="polite">
+                    <span class="dot"></span> Sistem kontrol ediliyor...
+                </span>
+                <a href="/apidocs/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+                    Swagger UI
+                </a>
+                <button id="retrainBtn" type="button" class="btn btn-primary">
+                    Modelleri Yeniden Eğit
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="container main-content">
+        <!-- Bildirim Bandı -->
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+        <!-- KPI Özet Kartları -->
+        <section class="kpi-grid" aria-label="Sistem Özet Metrikleri">
+            <article class="card kpi-card">
+                <span class="kpi-label">Geçmiş Kargo Verisi (DB)</span>
+                <strong id="kpiTotalRecords" class="kpi-value">-</strong>
+                <span id="kpiDelayRate" class="kpi-sub">Gecikme oranı: -</span>
+            </article>
+
+            <article class="card kpi-card">
+                <span class="kpi-label">Aktif ML Modeli</span>
+                <strong id="kpiModelName" class="kpi-value kpi-value-sm">-</strong>
+                <span id="kpiSqlTime" class="kpi-sub">SQL JOIN süresi: -</span>
+            </article>
+
+            <article class="card kpi-card">
+                <span class="kpi-label">Model Performansı</span>
+                <strong id="kpiModelAuc" class="kpi-value">-</strong>
+                <span id="kpiModelAcc" class="kpi-sub">Accuracy / Precision: -</span>
+            </article>
+
+            <article class="card kpi-card">
+                <span class="kpi-label">Kaydedilen Canlı Tahmin</span>
+                <strong id="kpiTotalPredictions" class="kpi-value">-</strong>
+                <span id="kpiRiskBreakdown" class="kpi-sub">Yüksek: 0 &bull; Orta: 0 &bull; Düşük: 0</span>
+            </article>
+        </section>
+
+        <!-- Ana 2 Sütunlu Alan: Form + Sonuç & Analiz -->
+        <section class="workspace-grid">
+            <!-- Sol: Tahmin Formu -->
+            <article class="card">
+                <div class="card-header">
+                    <div>
+                        <h2>Yeni Kargo Gecikme Tahmini</h2>
+                        <p class="muted">Veriler Flask API üzerinden ML modeline gider ve sonuç PostgreSQL'e yazılır.
+                        </p>
+                    </div>
+                    <div class="preset-group">
+                        <button id="presetHighBtn" type="button" class="btn btn-chip btn-chip-danger">
+                            Örnek: Yüksek Risk
+                        </button>
+                        <button id="presetLowBtn" type="button" class="btn btn-chip btn-chip-success">
+                            Örnek: Düşük Risk
+                        </button>
+                    </div>
+                </div>
+
+                <form id="predictForm" class="form-grid" novalidate>
+                    <div class="field">
+                        <label for="warehouse_block">Depo Bloğu</label>
+                        <select id="warehouse_block" name="warehouse_block" required>
+                            <option value="A">Blok A</option>
+                            <option value="B">Blok B</option>
+                            <option value="C">Blok C</option>
+                            <option value="D" selected>Blok D</option>
+                            <option value="F">Blok F</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="mode_of_shipment">Taşıma Türü</label>
+                        <select id="mode_of_shipment" name="mode_of_shipment" required>
+                            <option value="Flight" selected>Flight (Hava Yolu)</option>
+                            <option value="Ship">Ship (Deniz Yolu)</option>
+                            <option value="Road">Road (Kara Yolu)</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="product_importance">Ürün Önem Derecesi</label>
+                        <select id="product_importance" name="product_importance" required>
+                            <option value="low" selected>Low (Düşük)</option>
+                            <option value="medium">Medium (Orta)</option>
+                            <option value="high">High (Yüksek)</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="gender">Müşteri Cinsiyeti</label>
+                        <select id="gender" name="gender" required>
+                            <option value="F" selected>F (Kadın)</option>
+                            <option value="M">M (Erkek)</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="customer_care_calls">Müşteri Hizmetleri Araması (0–15)</label>
+                        <input id="customer_care_calls" name="customer_care_calls" type="number" min="0" max="15"
+                            value="4" required />
+                    </div>
+
+                    <div class="field">
+                        <label for="customer_rating">Müşteri Puanı (1–5)</label>
+                        <input id="customer_rating" name="customer_rating" type="number" min="1" max="5" value="2"
+                            required />
+                    </div>
+
+                    <div class="field">
+                        <label for="cost_of_product">Ürün Fiyatı ($)</label>
+                        <input id="cost_of_product" name="cost_of_product" type="number" min="1" max="2000" step="0.01"
+                            value="195" required />
+                    </div>
+
+                    <div class="field">
+                        <label for="prior_purchases">Önceki Sipariş Sayısı</label>
+                        <input id="prior_purchases" name="prior_purchases" type="number" min="0" max="50" value="3"
+                            required />
+                    </div>
+
+                    <div class="field">
+                        <label for="discount_offered">Uygulanan İndirim (%)</label>
+                        <input id="discount_offered" name="discount_offered" type="number" min="0" max="100" step="0.5"
+                            value="40" required />
+                    </div>
+
+                    <div class="field">
+                        <label for="weight_in_gms">Kargo Ağırlığı (gram)</label>
+                        <input id="weight_in_gms" name="weight_in_gms" type="number" min="100" max="20000" value="1850"
+                            required />
+                    </div>
+
+                    <div class="form-footer">
+                        <button id="predictBtn" type="submit" class="btn btn-primary btn-full">
+                            Tahmin Et ve PostgreSQL'e Kaydet
+                        </button>
+                    </div>
+                </form>
+            </article>
+
+            <!-- Sağ: Canlı Tahmin Sonucu & Dağılım Analizi -->
+            <div class="side-stack">
+                <article class="card result-card" aria-live="polite">
+                    <div class="card-header">
+                        <h2>Canlı Tahmin Sonucu</h2>
+                        <span id="resultRiskBadge" class="badge badge-neutral">Bekleniyor</span>
+                    </div>
+
+                    <div id="resultEmpty" class="empty-state">
+                        Soldaki formu doldurup <strong>Tahmin Et</strong> butonuna bastığında ML modeli gecikme
+                        olasılığını hesaplayıp PostgreSQL veritabanına kaydedecek.
+                    </div>
+
+                    <div id="resultContent" class="hidden">
+                        <div class="result-headline">
+                            <div>
+                                <p id="resultLabel" class="result-title">-</p>
+                                <p id="resultMeta" class="muted">-</p>
+                            </div>
+                            <div id="resultPercent" class="result-percent">0%</div>
+                        </div>
+
+                        <div class="progress-track" aria-label="Gecikme olasılığı çubuğu">
+                            <div id="resultBar" class="progress-fill" style="width: 0%"></div>
+                        </div>
+
+                        <div id="resultDbProof" class="db-proof">
+                            PostgreSQL'e kaydedildi.
+                        </div>
+                    </div>
+                </article>
+
+                <article class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2>Veritabanı Gecikme Dağılımı</h2>
+                            <p class="muted">PostgreSQL GROUP BY sorgusundan canlı gelen gecikme oranları</p>
+                        </div>
+                    </div>
+                    <div class="analytics-split">
+                        <div>
+                            <h3 class="mini-title">Taşıma Türüne Göre (%)</h3>
+                            <div id="modeChart" class="bar-list"></div>
+                        </div>
+                        <div>
+                            <h3 class="mini-title">Depo Bloğuna Göre (%)</h3>
+                            <div id="warehouseChart" class="bar-list"></div>
+                        </div>
+                    </div>
+                </article>
+            </div>
+        </section>
+
+        <!-- Model Karşılaştırma Tablosu -->
+        <section class="card section-block">
+            <div class="card-header">
+                <div>
+                    <h2>Eğitilen Makine Öğrenmesi Modelleri (<code>model_runs</code>)</h2>
+                    <p class="muted">PostgreSQL'den çekilen veriyle eğitilen modellerin kayıtlı performans metrikleri
+                    </p>
+                </div>
+                <button id="refreshModelsBtn" type="button" class="btn btn-secondary btn-sm">Yenile</button>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Run ID</th>
+                            <th scope="col">Model Adı</th>
+                            <th scope="col">Accuracy</th>
+                            <th scope="col">Precision</th>
+                            <th scope="col">Recall</th>
+                            <th scope="col">F1-Score</th>
+                            <th scope="col">ROC-AUC</th>
+                            <th scope="col">SQL (ms)</th>
+                            <th scope="col">Eğitim (ms)</th>
+                            <th scope="col">Durum</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modelsTableBody">
+                        <tr>
+                            <td colspan="10" class="table-empty">Yükleniyor...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Son Tahminler Geçmişi -->
+        <section class="card section-block">
+            <div class="card-header">
+                <div>
+                    <h2>Veritabanındaki Son Tahminler (<code>predictions</code>)</h2>
+                    <p class="muted">Web arayüzü, Swagger veya Postman üzerinden yapılan tüm tahminler PostgreSQL'den
+                        okunur</p>
+                </div>
+                <button id="refreshPredsBtn" type="button" class="btn btn-secondary btn-sm">Tabloyu Yenile</button>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Pred ID</th>
+                            <th scope="col">Ship ID</th>
+                            <th scope="col">Depo / Taşıma</th>
+                            <th scope="col">İndirim / Ağırlık</th>
+                            <th scope="col">Sonuç</th>
+                            <th scope="col">Olasılık</th>
+                            <th scope="col">Risk</th>
+                            <th scope="col">Model</th>
+                            <th scope="col">Tarih</th>
+                            <th scope="col">İşlem</th>
+                        </tr>
+                    </thead>
+                    <tbody id="predictionsTableBody">
+                        <tr>
+                            <td colspan="10" class="table-empty">Yükleniyor...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <div class="container">
+            E-Ticaret Kargo Gecikme Tahmini &bull; PostgreSQL + Flask + scikit-learn + Swagger + Docker
+        </div>
+    </footer>
+</body>
+
+</html>

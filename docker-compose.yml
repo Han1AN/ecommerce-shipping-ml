@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: ecommerce_ml_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ecommerce_shipping
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres123
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ecommerce_shipping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_ml_web
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "5000:5000"
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ecommerce_shipping
+      DB_USER: postgres
+      DB_PASSWORD: postgres123
+      PORT: 5000
+    volumes:
+      - model_data:/app/ml/saved_models
+
+volumes:
+  pgdata:
+  model_data:
